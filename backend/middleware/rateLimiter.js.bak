@@ -1,0 +1,118 @@
+const { RateLimiterMemory } = require('rate-limiter-flexible');
+const rateLimit = require('express-rate-limit');
+const { rateLimitKeyGenerator } = require('express-rate-limit');
+
+// Create rate limiters for different endpoints
+const authLimiter = new RateLimiterMemory({
+  keyGenerator: (req) => req.ip,
+  points: 5, // Number of requests
+  duration: 900, // Per 15 minutes (900 seconds)
+  blockDuration: 900, // Block for 15 minutes
+});
+
+const generalLimiter = new RateLimiterMemory({
+  keyGenerator: (req) => req.ip,
+  points: 100, // Number of requests
+  duration: 900, // Per 15 minutes
+  blockDuration: 900, // Block for 15 minutes
+});
+
+const uploadLimiter = new RateLimiterMemory({
+  keyGenerator: (req) => req.ip,
+  points: 10, // Number of uploads
+  duration: 3600, // Per hour
+  blockDuration: 3600, // Block for 1 hour
+});
+
+const aiLimiter = new RateLimiterMemory({
+  keyGenerator: (req) => req.user ? req.user.id : req.ip,
+  points: 20, // Number of AI requests
+  duration: 3600, // Per hour
+  blockDuration: 3600, // Block for 1 hour
+});
+
+// Middleware functions
+const rateLimiter = async (req, res, next) => {
+  try {
+    // Choose appropriate limiter based on route
+    let limiter = generalLimiter;
+    
+    if (req.path.includes('/auth/login') || req.path.includes('/auth/register')) {
+      limiter = authLimiter;
+    } else if (req.path.includes('/upload') || req.path.includes('/cvs')) {
+      limiter = uploadLimiter;
+    } else if (req.path.includes('/evaluate') || req.path.includes('/ai')) {
+      limiter = aiLimiter;
+    }
+
+    await limiter.consume(req.ip);
+    next();
+  } catch (rejRes) {
+    const secs = Math.round(rejRes.msBeforeNext / 1000) || 1;
+    res.set('Retry-After', secs);
+    res.status(429).json({
+      error: 'Too many requests',
+      message: `Rate limit exceeded. Try again in ${secs} seconds.`,
+      retryAfter: secs
+    });
+  }
+};
+
+// Express rate limiting middleware as backup
+const expressRateLimit = rateLimit({
+  windowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS) || 15 * 60 * 1000, // 15 minutes
+  max: parseInt(process.env.RATE_LIMIT_MAX_REQUESTS) || 100, // Limit each IP to 100 requests per windowMs
+  message: {
+    error: 'Too many requests',
+    message: 'Please try again later'
+  },
+  keyGenerator: rateLimitKeyGenerator,
+  standardHeaders: true, // Return rate limit info in the `RateLimit-*` headers
+  legacyHeaders: false, // Disable the `X-RateLimit-*` headers
+  handler: (req, res) => {
+    res.status(429).json({
+      error: 'Too many requests',
+      message: 'Rate limit exceeded. Please try again later.'
+    });
+  }
+});
+
+// Specific rate limiters for different endpoints
+const authRateLimit = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 5, // Limit each IP to 5 auth requests per windowMs
+  message: {
+    error: 'Too many authentication attempts',
+    message: 'Please try again later'
+  },
+  keyGenerator: rateLimitKeyGenerator,
+  skipSuccessfulRequests: true
+});
+
+const uploadRateLimit = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour
+  max: 10, // Limit each IP to 10 uploads per hour
+  message: {
+    error: 'Upload limit exceeded',
+    message: 'Please try again later'
+  },
+  keyGenerator: rateLimitKeyGenerator
+});
+
+const aiRateLimit = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour
+  max: 20, // Limit each user to 20 AI requests per hour
+  keyGenerator: (req) => req.user ? req.user.id.toString() : req.ip,
+  message: {
+    error: 'AI request limit exceeded',
+    message: 'Please try again later'
+  }
+});
+
+module.exports = {
+  rateLimiter,
+  expressRateLimit,
+  authRateLimit,
+  uploadRateLimit,
+  aiRateLimit
+};
